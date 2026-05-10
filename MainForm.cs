@@ -94,9 +94,9 @@ namespace LocalVoiceAssistant
             
             _engine.StateChanged += (s, stateStr) => 
             {
-                if (stateStr == "Ready")
+                if (stateStr == "Active")
                 {
-                    UpdateRecordButton("Start Recording", Color.ForestGreen, true);
+                    UpdateRecordButton(_engine.IsActive ? "Stop Listening" : "Start Listening", Color.ForestGreen, true);
                 }
                 else if (stateStr == "Recording...")
                 {
@@ -110,6 +110,10 @@ namespace LocalVoiceAssistant
                 else if (stateStr == "Initialization Error")
                 {
                     UpdateRecordButton("Initialization Error", Color.DarkRed, false);
+                }
+                else if (stateStr == "Inactive")
+                {
+                    UpdateRecordButton("Inactive", Color.Gray, false);
                 }
             };
 
@@ -156,7 +160,14 @@ namespace LocalVoiceAssistant
 
         private void RecordButton_Click(object sender, EventArgs e)
         {
-            _engine.ToggleRecording();
+            if (!_engine.IsActive)
+            {
+                _engine.RestartListening(); // Or manually activate
+            }
+            else
+            {
+                _engine.ToggleRecording();
+            }
         }
 
         private void Log(string speaker, string message)

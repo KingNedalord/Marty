@@ -1,7 +1,6 @@
-using System;
-using System.IO;
-using System.Threading.Tasks;
+using System.Timers;
 using LocalVoiceAssistant.Interfaces;
+using Timer = System.Timers.Timer;
 
 namespace LocalVoiceAssistant.Core
 {
@@ -17,11 +16,15 @@ namespace LocalVoiceAssistant.Core
         private bool _isRecording;
         private bool _isSpeaking;
         private readonly string _tempAudioPath = "recording.wav";
+        private readonly Timer _silenceTimer;
+        private bool _isActive;
 
         public event EventHandler<string>? StateChanged;
         public event EventHandler<(string speaker, string message)>? MessageLogged;
         public event EventHandler<bool>? RecordingStateChanged;
         public event EventHandler<bool>? SpeakingStateChanged;
+
+        public bool IsActive => _isActive;
 
         public AssistantEngine(
             IAudioRecorder recorder,
@@ -38,6 +41,10 @@ namespace LocalVoiceAssistant.Core
             _wakeWord = wakeWord;
             _cmdProcessor = cmdProcessor;
 
+            _silenceTimer = new Timer(5000);
+            _silenceTimer.Elapsed += OnSilenceTimeout;
+            _silenceTimer.AutoReset = false;
+
             _recorder.SilenceDetected += OnSilenceDetected;
             _wakeWord.WakeWordDetected += OnWakeWordDetected;
         }
@@ -53,8 +60,9 @@ namespace LocalVoiceAssistant.Core
                 await _stt.InitializeAsync();
                 
                 Log("System", "Assistant is ready! Say 'Hey' or 'Listen' to start.");
-                SetState("Ready");
+                SetState("Inactive");
                 _wakeWord.StartListening();
+                _isActive = false;
             }
             catch (Exception ex)
             {
@@ -65,19 +73,35 @@ namespace LocalVoiceAssistant.Core
 
         private void OnWakeWordDetected(object? sender, EventArgs e)
         {
-            if (!_isRecording && !_isSpeaking)
-            {
-                Log("System", "Wake word detected!");
-                ToggleRecording(); // Start recording
-            }
+            _silenceTimer.Stop();
+            _isActive = true;
+            Log("System", "Wake word detected! Switching to active mode.");
+            SetState("Active");
+            ToggleRecording(); // Start recording
         }
 
         private void OnSilenceDetected(object? sender, EventArgs e)
         {
-            if (_isRecording)
+            if (_isActive && _isRecording)
             {
-                Log("System", "Silence detected. Stopping recording based on VAD...");
-                ToggleRecording(); // Stop recording
+                _silenceTimer.Stop();
+                Log("System", "Silence detected. Processing command...");
+                ToggleRecording(); // Stop recording and process
+            }
+        }
+
+        private void OnSilenceTimeout(object? sender, ElapsedEventArgs e)
+        {
+            if (_isActive)
+            {
+                _isActive = false;
+                if (_isRecording)
+                {
+                    ToggleRecording(); // Stop recording without processing
+                }
+                _wakeWord.StartListening();
+                Log("System", "No command detected for 5 seconds. Switching to inactive mode.");
+                SetState("Inactive");
             }
         }
 
@@ -88,6 +112,14 @@ namespace LocalVoiceAssistant.Core
                   _tts.StopSpeaking();
                   Log("System", "AI speech interrupted.");
              }
+        }
+
+        public void RestartListening()
+        {
+            _isActive = true;
+            SetState("Active");
+            ToggleRecording(); // Start recording
+            Log("System", "Manually activated.");
         }
 
         public async void ToggleRecording()
@@ -107,6 +139,7 @@ namespace LocalVoiceAssistant.Core
                 
                 _wakeWord.StopListening(); // Pause wake word so we don't pick it up again while talking
                 _recorder.StartRecording(_tempAudioPath);
+                _silenceTimer.Start();
                 
                 Log("System", "🔴 Recording started... Speak now. (Will auto-stop on silence)");
             }
@@ -122,8 +155,8 @@ namespace LocalVoiceAssistant.Core
 
                 await ProcessAudioAsync();
 
-                SetState("Ready");
-                _wakeWord.StartListening(); // Resume wake word detection
+                SetState("Active");
+                _silenceTimer.Start();
             }
         }
 
@@ -181,6 +214,7 @@ namespace LocalVoiceAssistant.Core
 
         public async Task ShutdownAsync()
         {
+             _silenceTimer.Dispose();
              if (_isRecording)
              {
                   try { await _recorder.StopRecordingAsync(); } catch { }
